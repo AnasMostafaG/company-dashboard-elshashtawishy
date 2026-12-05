@@ -1,0 +1,256 @@
+/* Executive Overview: 4 amCharts 5 charts + KPIs. Data comes from Flask /api/overview (SQLite). */
+const $ = (s) => document.querySelector(s);
+const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+
+// Colors from Dashboard_Color_System.pdf (series: 0 main, 1 rose/target, 2 peach, 3 violet/neutral)
+const THEMES = {
+  light: { card: 0xFFFFFF, grid: 0xE6DEF5, text: 0x2A0A4F, text2: 0x6B5A85, s: [0x4B0082, 0xD93A62, 0xFFB08A, 0x7D3CFF], line: 0x4B0082, gray: 0x9A8DB3 },
+  dark:  { card: 0x1C1C22, grid: 0x2E2E38, text: 0xF7F3FF, text2: 0xA9A5B8, s: [0x7D3CFF, 0xFF6B8F, 0xFFB08A, 0xF7F3FF], line: 0xB79CFF, gray: 0x6E6A80 }
+};
+const theme = () => THEMES[document.documentElement.dataset.theme === "dark" ? "dark" : "light"];
+const C = (x) => am5.color(x);
+
+const state = { year: null, season: "All", country: "", category: "" };   // filters (cross-filtering)
+const opt = { t1: "line", m2: "revenue", t2: "bar", t3: "bullet", t4: "donut" }; // chart type options
+const shown = { c1: true, c2: true, c3: true, c4: true };
+const roots = {};
+let data = null;
+
+const fmt = (n) => { const a = Math.abs(n); return a >= 1e6 ? (n / 1e6).toFixed(1) + "M" : a >= 1e3 ? (n / 1e3).toFixed(0) + "K" : Math.round(n) + ""; };
+const pct = (n) => (n >= 0 ? "" : "-") + Math.abs(n).toFixed(1) + "%";
+
+/* ---------- helpers ---------- */
+function mk(id) {
+  if (roots[id]) roots[id].dispose();
+  const r = am5.Root.new(id);
+  roots[id] = r;
+  const t = theme();
+  r.setThemes([am5themes_Animated.new(r)]);
+  r.interfaceColors.set("text", C(t.text2));
+  r.interfaceColors.set("grid", C(t.grid));
+  r.numberFormatter.set("numberFormat", "#,###.#a");
+  return r;
+}
+function styleAxis(axis, t) {
+  const rd = axis.get("renderer");
+  rd.labels.template.setAll({ fill: C(t.text2), fontSize: 12 });
+  rd.grid.template.setAll({ stroke: C(t.grid), strokeOpacity: 1 });
+}
+function axisTitle(axis, text, t, rot) {
+  axis.children.unshift(am5.Label.new(axis.root, { text, fill: C(t.text2), fontSize: 12, fontWeight: "600",
+    centerX: am5.p50, x: am5.p50, rotation: rot || 0 }));
+}
+async function getJSON(url) {
+  const r = await fetch(url);
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || "Request failed");
+  return j;
+}
+
+/* ---------- 1. Trend: revenue & profit by month (line / area / column) ---------- */
+function chart1() {
+  const t = theme(), root = mk("c1");
+  const rows = data.monthly.map(d => ({ m: MONTHS[d.m - 1], revenue: d.revenue, profit: d.profit }));
+  const chart = root.container.children.push(am5xy.XYChart.new(root, { layout: root.verticalLayout }));
+  const x = chart.xAxes.push(am5xy.CategoryAxis.new(root, { categoryField: "m", renderer: am5xy.AxisRendererX.new(root, { minGridDistance: 30 }) }));
+  const y = chart.yAxes.push(am5xy.ValueAxis.new(root, { renderer: am5xy.AxisRendererY.new(root, {}) }));
+  x.data.setAll(rows); styleAxis(x, t); styleAxis(y, t);
+  axisTitle(x, "Month", t); axisTitle(y, "EGP", t, -90);
+  [["revenue", "Revenue", t.line, "circle"], ["profit", "Profit", t.s[1], "square"]].forEach(([f, name, col, shape]) => {
+    let s;
+    if (opt.t1 === "column") {
+      s = chart.series.push(am5xy.ColumnSeries.new(root, { name, xAxis: x, yAxis: y, valueYField: f, categoryXField: "m", fill: C(col), stroke: C(col) }));
+      s.columns.template.setAll({ cornerRadiusTL: 4, cornerRadiusTR: 4, tooltipText: "{name}, {categoryX}: EGP {valueY.formatNumber('#,###')}" });
+    } else {
+      s = chart.series.push(am5xy.LineSeries.new(root, { name, xAxis: x, yAxis: y, valueYField: f, categoryXField: "m", stroke: C(col), fill: C(col),
+        tooltip: am5.Tooltip.new(root, { labelText: "{name}, {categoryX}: EGP {valueY.formatNumber('#,###')}" }) }));
+      s.strokes.template.set("strokeWidth", 3);
+      if (opt.t1 === "area") s.fills.template.setAll({ visible: true, fillOpacity: 0.18 });
+      s.bullets.push(() => am5.Bullet.new(root, { sprite: shape === "circle"
+        ? am5.Circle.new(root, { radius: 5, fill: C(col), stroke: C(t.card), strokeWidth: 2 })
+        : am5.Rectangle.new(root, { width: 10, height: 10, centerX: am5.p50, centerY: am5.p50, fill: C(col), stroke: C(t.card), strokeWidth: 2 }) }));
+    }
+    s.data.setAll(rows);
+  });
+  const lg = chart.children.push(am5.Legend.new(root, { centerX: am5.p50, x: am5.p50 }));
+  lg.labels.template.setAll({ fill: C(t.text), fontSize: 13 });
+  lg.data.setAll(chart.series.values);
+}
+
+/* ---------- 2. Countries (company) or products (branch): bar / column ---------- */
+function chart2() {
+  const t = theme(), root = mk("c2"), f = opt.m2, horiz = opt.t2 === "bar", pick = !APP.isBranch;
+  const rows = data.by2.map(d => ({ name: d.name, value: d[f] })).sort((a, b) => b.value - a.value);
+  const chart = root.container.children.push(am5xy.XYChart.new(root, { layout: root.verticalLayout }));
+  const catR = horiz ? am5xy.AxisRendererY.new(root, { inversed: true, minGridDistance: 18 }) : am5xy.AxisRendererX.new(root, { minGridDistance: 20 });
+  const cat = am5xy.CategoryAxis.new(root, { categoryField: "name", renderer: catR });
+  const val = am5xy.ValueAxis.new(root, { min: 0, renderer: horiz ? am5xy.AxisRendererX.new(root, {}) : am5xy.AxisRendererY.new(root, {}) });
+  (horiz ? chart.yAxes : chart.xAxes).push(cat); (horiz ? chart.xAxes : chart.yAxes).push(val);
+  cat.data.setAll(rows); styleAxis(cat, t); styleAxis(val, t);
+  catR.labels.template.setAll(horiz ? { oversizedBehavior: "truncate", maxWidth: 130 } : { rotation: -30, centerY: am5.p50, centerX: am5.p100, oversizedBehavior: "truncate", maxWidth: 90 });
+  axisTitle(cat, APP.isBranch ? "Product" : "Country", t, horiz ? -90 : 0);
+  axisTitle(val, (f === "revenue" ? "Revenue" : "Profit") + " (EGP)", t, horiz ? 0 : -90);
+  const s = chart.series.push(am5xy.ColumnSeries.new(root, Object.assign({ xAxis: horiz ? val : cat, yAxis: horiz ? cat : val, fill: C(t.s[0]), stroke: C(t.s[0]) },
+    horiz ? { valueXField: "value", categoryYField: "name" } : { valueYField: "value", categoryXField: "name" })));
+  const isSel = (tg) => tg.dataItem && tg.dataItem.dataContext.name === state.country;
+  s.columns.template.setAll({ cornerRadiusTR: horiz ? 4 : 4, cornerRadiusTL: 4, strokeWidth: 2, cursorOverStyle: pick ? "pointer" : "default",
+    tooltipText: "{name}: EGP " + (horiz ? "{valueX.formatNumber('#,###')}" : "{valueY.formatNumber('#,###')}") });
+  s.columns.template.adapters.add("fill", (v, tg) => isSel(tg) ? C(t.s[2]) : v);
+  s.columns.template.adapters.add("stroke", (v, tg) => isSel(tg) ? C(t.line) : v);
+  if (pick) s.columns.template.events.on("click", (ev) => setFilter("country", state.country === ev.target.dataItem.dataContext.name ? "" : ev.target.dataItem.dataContext.name));
+  s.bullets.push(() => am5.Bullet.new(root, Object.assign({ sprite: am5.Label.new(root, Object.assign({ populateText: true, fill: C(t.text), fontSize: 12, fontWeight: "600",
+    text: horiz ? "{valueX.formatNumber('#.#a')}" : "{valueY.formatNumber('#.#a')}" }, horiz ? { centerY: am5.p50, dx: 6 } : { centerX: am5.p50, dy: -10 })) },
+    horiz ? { locationX: 1 } : { locationY: 1 })));
+  s.data.setAll(rows);
+}
+
+/* ---------- 3. Actual vs target: bullet (bar + target line) or gauge ---------- */
+function chart3() {
+  const t = theme(), root = mk("c3"), a = data.target.actual, tg = data.target.target;
+  const p = tg ? a / tg * 100 : 0;
+  if (opt.t3 === "gauge") return gauge(root, t, p);
+  const chart = root.container.children.push(am5xy.XYChart.new(root, {}));
+  const y = chart.yAxes.push(am5xy.CategoryAxis.new(root, { categoryField: "c", renderer: am5xy.AxisRendererY.new(root, {}) }));
+  const x = chart.xAxes.push(am5xy.ValueAxis.new(root, { min: 0, max: Math.max(a, tg) * 1.2 || 1, renderer: am5xy.AxisRendererX.new(root, {}) }));
+  y.data.setAll([{ c: "Revenue" }]); styleAxis(x, t); styleAxis(y, t); axisTitle(x, "EGP", t);
+  const s = chart.series.push(am5xy.ColumnSeries.new(root, { xAxis: x, yAxis: y, valueXField: "v", categoryYField: "c", fill: C(t.s[0]), stroke: C(t.s[0]) }));
+  s.columns.template.setAll({ height: am5.percent(40), cornerRadiusTR: 4, cornerRadiusBR: 4, tooltipText: "Actual: EGP {valueX.formatNumber('#,###')}" });
+  s.bullets.push(() => am5.Bullet.new(root, { locationX: 1, sprite: am5.Label.new(root, { text: "Actual " + fmt(a), fill: C(t.text), fontWeight: "700", centerY: am5.p50, dx: -4, centerX: am5.p100, populateText: false }) }));
+  s.data.setAll([{ c: "Revenue", v: a }]);
+  const di = x.makeDataItem({ value: tg });
+  x.createAxisRange(di);
+  di.get("grid").setAll({ visible: true, stroke: C(t.s[1]), strokeWidth: 3, strokeOpacity: 1, strokeDasharray: [8, 5] });
+  di.get("label").setAll({ visible: true, text: "Target " + fmt(tg), fill: C(t.s[1]), fontWeight: "700", fontSize: 12 });
+}
+function gauge(root, t, p) {
+  const ch = root.container.children.push(am5radar.RadarChart.new(root, { panX: false, panY: false, startAngle: 160, endAngle: 380 }));
+  const rd = am5radar.AxisRendererCircular.new(root, { innerRadius: -26, strokeOpacity: 0.1, minGridDistance: 40 });
+  rd.labels.template.setAll({ fill: C(t.text2), fontSize: 11 });
+  rd.grid.template.set("visible", false);
+  const xa = ch.xAxes.push(am5xy.ValueAxis.new(root, { maxDeviation: 0, min: 0, max: 120, strictMinMax: true, renderer: rd }));
+  [[0, 100, t.s[2]], [100, 120, t.s[0]]].forEach(([from, to, col]) => {   // below target = peach band, met = main color
+    const r = xa.makeDataItem({ value: from, endValue: to });
+    xa.createAxisRange(r);
+    r.get("axisFill").setAll({ visible: true, fill: C(col), fillOpacity: 1 });
+    r.get("label").set("forceHidden", true);
+  });
+  const hand = am5radar.ClockHand.new(root, { pinRadius: am5.percent(18), radius: am5.percent(92), bottomWidth: 30 });
+  hand.pin.setAll({ fill: C(t.text) }); hand.hand.setAll({ fill: C(t.text) });
+  const di = xa.makeDataItem({});
+  di.set("bullet", am5xy.AxisBullet.new(root, { sprite: hand }));
+  xa.createAxisRange(di);
+  di.animate({ key: "value", to: Math.min(p, 120), duration: 700, easing: am5.ease.out(am5.ease.cubic) });
+  ch.radarContainer.children.push(am5.Label.new(root, { text: p.toFixed(1) + "%", fontSize: 26, fontWeight: "700", fill: C(t.text), centerX: am5.p50, centerY: am5.p50, dy: 46 }));
+}
+
+/* ---------- 4. Category share: donut (top 3 + Other = 4 colors max) or bar ---------- */
+function chart4() {
+  const t = theme(), root = mk("c4"), rows = data.by4.map(d => ({ c: d.name, v: d.revenue })), total = rows.reduce((s, d) => s + d.v, 0);
+  const sel = state.category;
+  if (opt.t4 === "donut") {
+    const top = rows.slice(0, 3), rest = rows.slice(3).reduce((s, d) => s + d.v, 0);
+    const cols = [t.s[0], t.s[1], t.s[2], t.gray];
+    const items = top.map((d, i) => Object.assign({}, d, { sliceSettings: { fill: C(cols[i]) } }));
+    if (rest > 0) items.push({ c: "Other", v: rest, sliceSettings: { fill: C(cols[3]) } });
+    const ch = root.container.children.push(am5percent.PieChart.new(root, { innerRadius: am5.percent(55), layout: root.verticalLayout }));
+    const s = ch.series.push(am5percent.PieSeries.new(root, { valueField: "v", categoryField: "c" }));
+    s.slices.template.setAll({ templateField: "sliceSettings", stroke: C(t.card), strokeWidth: 3, cursorOverStyle: "pointer", tooltipText: "{category}: EGP {value.formatNumber('#,###')} ({valuePercent.formatNumber('#.0')}%)" });
+    s.slices.template.adapters.add("fillOpacity", (v, tg) => sel && tg.dataItem && tg.dataItem.dataContext.c !== sel ? 0.35 : 1);
+    s.slices.template.events.on("click", (ev) => { const c = ev.target.dataItem.dataContext.c; if (c !== "Other") setFilter("category", state.category === c ? "" : c); });
+    s.labels.template.setAll({ text: "{category}: {valuePercent.formatNumber('#')}%", fill: C(t.text), fontSize: 12 });
+    s.ticks.template.setAll({ stroke: C(t.text2) });
+    s.data.setAll(items);
+    return;
+  }
+  const chart = root.container.children.push(am5xy.XYChart.new(root, { layout: root.verticalLayout }));
+  const cat = chart.yAxes.push(am5xy.CategoryAxis.new(root, { categoryField: "c", renderer: am5xy.AxisRendererY.new(root, { inversed: true, minGridDistance: 16 }) }));
+  const val = chart.xAxes.push(am5xy.ValueAxis.new(root, { min: 0, renderer: am5xy.AxisRendererX.new(root, {}) }));
+  cat.data.setAll(rows); styleAxis(cat, t); styleAxis(val, t); axisTitle(val, "Revenue (EGP)", t); axisTitle(cat, "Category", t, -90);
+  const s = chart.series.push(am5xy.ColumnSeries.new(root, { xAxis: val, yAxis: cat, valueXField: "v", categoryYField: "c", fill: C(t.s[0]), stroke: C(t.s[0]) }));
+  const isSel = (tg) => tg.dataItem && tg.dataItem.dataContext.c === sel;
+  s.columns.template.setAll({ cornerRadiusTR: 4, cornerRadiusBR: 4, strokeWidth: 2, cursorOverStyle: "pointer", tooltipText: "{categoryY}: EGP {valueX.formatNumber('#,###')}" });
+  s.columns.template.adapters.add("fill", (v, tg) => isSel(tg) ? C(t.s[2]) : v);
+  s.columns.template.adapters.add("stroke", (v, tg) => isSel(tg) ? C(t.line) : v);
+  s.columns.template.events.on("click", (ev) => { const c = ev.target.dataItem.dataContext.c; setFilter("category", state.category === c ? "" : c); });
+  s.bullets.push(() => am5.Bullet.new(root, { locationX: 1, sprite: am5.Label.new(root, { populateText: true, text: "{valueX.formatNumber('#.#a')} ({valueX.percent}%)", fill: C(t.text), fontSize: 12, fontWeight: "600", centerY: am5.p50, dx: 6 }) }));
+  s.data.setAll(rows);
+}
+
+const DRAW = { c1: chart1, c2: chart2, c3: chart3, c4: chart4 };
+
+/* ---------- KPIs, insights, chips ---------- */
+function delta(cur, prev, label) {
+  if (!prev) return `<span class="delta">no data for last year</span>`;
+  const d = (cur - prev) / prev * 100;
+  return `<span class="delta ${d >= 0 ? "up" : "down"}">${d >= 0 ? "&#9650;" : "&#9660;"} ${pct(d)} ${label}</span>`;
+}
+function renderKPIs() {
+  const k = data.kpi, tg = data.target, py = state.year - 1;
+  const margin = k.revenue ? k.profit / k.revenue * 100 : 0, pm = k.prev_revenue ? k.prev_profit / k.prev_revenue * 100 : null;
+  const ach = tg.target ? tg.actual / tg.target * 100 : 0, gap = ach - 100;
+  const card = (name, val, sub) => `<div class="kpi"><span class="kpi-name">${name}</span><strong>${val}</strong>${sub}</div>`;
+  $("#kpis").innerHTML =
+    card("Total revenue", "EGP " + fmt(k.revenue), delta(k.revenue, k.prev_revenue, "vs " + py)) +
+    card("Total profit", "EGP " + fmt(k.profit), delta(k.profit, k.prev_profit, "vs " + py)) +
+    card("Profit margin", margin.toFixed(1) + "%", pm === null ? "" :
+      `<span class="delta ${margin >= pm ? "up" : "down"}">${margin >= pm ? "&#9650;" : "&#9660;"} ${Math.abs(margin - pm).toFixed(1)} pts vs ${py}</span>`) +
+    card("Target achievement", ach.toFixed(1) + "%",
+      `<span class="delta ${gap >= 0 ? "up" : "down"}">${gap >= 0 ? "&#9650;" : "&#9660;"} ${Math.abs(gap).toFixed(1)}% ${gap >= 0 ? "above" : "below"} target</span>`);
+  const cap = $("#cap3");
+  cap.innerHTML = `Actual EGP ${fmt(tg.actual)} vs target EGP ${fmt(tg.target)}. Targets are set per branch and month, so season and category filters do not change this chart.`;
+}
+function renderInsights() {
+  const m = data.monthly, c = data.by4, p2 = data.by2, tot = c.reduce((s, d) => s + d.revenue, 0), chips = [];
+  if (c.length) chips.push(`<button class="chip" data-f="category" data-v="${c[0].name}">Top category: ${c[0].name}, ${(c[0].revenue / tot * 100).toFixed(0)}% of revenue</button>`);
+  if (m.length) { const b = m.reduce((a, d) => d.revenue > a.revenue ? d : a); chips.push(`<span class="chip static">Peak month: ${MONTHS[b.m - 1]}, EGP ${fmt(b.revenue)}</span>`); }
+  if (p2.length) chips.push(APP.isBranch ? `<span class="chip static">Best product: ${p2[0].name}</span>` : `<button class="chip" data-f="country" data-v="${p2[0].name}">Top country: ${p2[0].name}, EGP ${fmt(p2[0].revenue)}</button>`);
+  const g = data.target.target ? data.target.actual / data.target.target * 100 - 100 : 0;
+  chips.push(`<button class="chip" data-go="card3">${g >= 0 ? "&#9650;" : "&#9660;"} ${Math.abs(g).toFixed(1)}% ${g >= 0 ? "above" : "below"} target</button>`);
+  $("#insights").innerHTML = data.kpi.revenue ? chips.join("") : `<span class="chip static">&#9650; No sales match these filters. Try Reset filters.</span>`;
+  $("#insights").querySelectorAll("[data-f]").forEach(b => b.onclick = () => setFilter(b.dataset.f, state[b.dataset.f] === b.dataset.v ? "" : b.dataset.v));
+  $("#insights").querySelectorAll("[data-go]").forEach(b => b.onclick = () => document.getElementById(b.dataset.go).scrollIntoView({ behavior: "smooth", block: "center" }));
+}
+function renderChips() {
+  const on = [["season", "Season"], ["country", "Country"], ["category", "Category"]].filter(([k]) => (k === "season" ? state.season !== "All" : state[k]));
+  $("#chips").innerHTML = on.map(([k, l]) => `<button class="chip x" data-clear="${k}" aria-label="Remove ${l} filter">${l}: ${k === "season" ? state.season : state[k]} &#10005;</button>`).join("");
+  $("#chips").querySelectorAll("[data-clear]").forEach(b => b.onclick = () => setFilter(b.dataset.clear, b.dataset.clear === "season" ? "All" : ""));
+}
+
+/* ---------- state + loading ---------- */
+function setFilter(k, v) { state[k] = v; if (k === "season") $("#season").value = v; load(); }
+function drawAll() { Object.keys(DRAW).forEach(id => { if (shown[id]) DRAW[id](); }); }
+async function load() {
+  try {
+    const qs = new URLSearchParams({ year: state.year, season: state.season, country: state.country, category: state.category });
+    data = await getJSON("/api/overview?" + qs);
+    renderChips(); renderKPIs(); renderInsights(); drawAll();
+  } catch (e) { $("#insights").innerHTML = `<span class="chip static">&#9650; ${e.message}</span>`; }
+}
+function layoutGrid() {
+  const vis = [...document.querySelectorAll(".card")].filter(c => !c.hidden);
+  document.querySelectorAll(".card").forEach(c => c.classList.remove("wide"));
+  $("#grid").dataset.count = vis.length;
+  if (vis.length === 3) vis[2].classList.add("wide");
+}
+
+(async function init() {
+  const meta = await getJSON("/api/meta");
+  $("#year").innerHTML = meta.years.map(y => `<option>${y}</option>`).join("");
+  $("#season").innerHTML = `<option value="All">All seasons</option>` + meta.seasons.map(s => `<option>${s}</option>`).join("");
+  state.year = meta.years[0];
+  if (APP.isBranch) $("#t2title").textContent = "Top products by revenue (EGP)";
+  $("#year").onchange = (e) => { state.year = Number(e.target.value); load(); };
+  $("#season").onchange = (e) => { state.season = e.target.value; load(); };
+  $("#reset").onclick = () => { Object.assign(state, { season: "All", country: "", category: "" }); $("#season").value = "All"; load(); };
+  document.querySelectorAll("input[type=radio][data-chart]").forEach(r => r.onchange = () => { opt[r.name] = r.value; if (data) DRAW[r.dataset.chart](); });
+  document.querySelectorAll("input[data-show]").forEach(cb => cb.onchange = () => {
+    const id = cb.dataset.show; shown[id] = cb.checked;
+    document.getElementById("card" + id.slice(1)).hidden = !cb.checked;
+    if (!cb.checked && roots[id]) { roots[id].dispose(); delete roots[id]; }
+    layoutGrid(); if (cb.checked && data) DRAW[id]();
+    Object.values(roots).forEach(r => r.resize());
+  });
+  new MutationObserver(() => { if (data) drawAll(); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  layoutGrid();
+  load();
+})();
