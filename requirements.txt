@@ -1,0 +1,6 @@
+# Flask provides the local web server, routing, and template rendering.
+Flask>=3.0
+# NumPy and pandas generate the reproducible sales dataset; openpyxl writes Excel files.
+numpy>=1.26
+pandas>=2.0
+openpyxl>=3.1

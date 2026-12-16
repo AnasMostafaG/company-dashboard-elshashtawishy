@@ -1,0 +1,73 @@
+ARGONIX ELECTRONICS DASHBOARD - HOW TO RUN
+
+Requirements
+- Python installed on Windows
+- The project generates its working database and datasets in generated_data\
+- The existing electronics.db file in the project root is left untouched
+
+Start the dashboard (PowerShell)
+1. Open PowerShell.
+2. Change to the project folder:
+
+   cd "C:\Users\anash\Desktop\Electronics Dashboard\dashboard"
+
+3. Install the Python dependencies:
+
+   py -m pip install -r requirements.txt
+
+   If the py command is unavailable, use:
+
+   python -m pip install -r requirements.txt
+
+4. Generate the working database and datasets:
+
+   py "creat database.py"
+
+   This creates generated_data\electronics.db, generated_data\electronics.xlsx,
+   and generated_data\csv\. Run it again whenever you want to regenerate data.
+   If the py command is unavailable, use: python "creat database.py"
+
+5. Start the server:
+
+   py server.py
+
+   If the py command is unavailable, use:
+
+   python server.py
+
+6. Keep the PowerShell window open, then open this address in your browser:
+
+   http://127.0.0.1:5000
+
+7. Choose a dashboard role and select "Open dashboard". Branch Manager
+   also needs a branch selection.
+
+Stop the dashboard
+- Return to the PowerShell window running the server.
+- Press Ctrl+C.
+
+Optional: use a virtual environment
+Run these commands from the project folder before installing dependencies:
+
+   py -m venv .venv
+   .\.venv\Scripts\Activate.ps1
+   python -m pip install -r requirements.txt
+
+Then generate the datasets and start it with:
+
+   python "creat database.py"
+   python server.py
+
+Troubleshooting
+- If Python is not recognized, install Python and reopen PowerShell. Try the
+  py commands shown above.
+- If Flask is missing, run "py -m pip install -r requirements.txt" again.
+- If the generator reports missing NumPy, pandas, or openpyxl, install the
+  requirements again before regenerating the datasets.
+- If the app says the database is missing, run py "creat database.py" from
+  the project folder. This creates the database in generated_data\ and does not
+  replace the existing root electronics.db.
+- If port 5000 is already in use, stop the other local dashboard server first.
+
+This Flask server is for local development. Do not expose it directly to the
+public internet.
