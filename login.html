@@ -1,9 +1,12 @@
 <!doctype html>
+<!-- Role-selection page: provides the picker shell and loads shared styling,
+     theme persistence, and JavaScript that fills roles/branches from Flask. -->
 <html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Choose your role · Voltix Dashboard</title>
+  <title>Choose your role · Argonix Dashboard</title>
+  <!-- Restore the saved theme before styles paint to prevent a flash. -->
   <script>
     /* apply saved theme before first paint to avoid a flash */
     (function () { try {
@@ -12,24 +15,21 @@
       document.documentElement.dataset.theme = t;
     } catch (e) {} })();
   </script>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css', v='25') }}">
 </head>
 <body>
+  <!-- Brand panel explains the dashboard; the picker panel hosts role choices. -->
   <main class="shell">
 
     <aside class="brand">
-      <div class="logo">
-        <svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true">
-          <rect x="3" y="17" width="6" height="12" rx="2" fill="currentColor"/>
-          <rect x="13" y="9" width="6" height="20" rx="2" fill="currentColor"/>
-          <rect x="23" y="3" width="6" height="26" rx="2" fill="var(--s3)"/>
-        </svg>
-        <span>Voltix Electronics</span>
-      </div>
-
-      <div class="brand-copy">
-        <h1>Sales performance, shown for your role.</h1>
-        <p>Pick who you are and the dashboard opens with the tabs and data that fit your job.</p>
+      <div class="brand-intro">
+        <div class="logo">
+          <img class="site-logo" src="{{ url_for('static', filename='images/argonix-logo-dark.png') }}" alt="Argonix Electronics">
+        </div>
+        <div class="brand-copy">
+          <h1>Sales performance, shown for your role.</h1>
+          <p>Pick who you are and the dashboard opens with the tabs and data that fit your job.</p>
+        </div>
       </div>
 
       <svg class="brand-art" viewBox="0 0 320 120" aria-hidden="true">
@@ -44,6 +44,7 @@
       </svg>
     </aside>
 
+    <!-- login.js fills this region from /api/roles and /api/branches. -->
     <section class="pick" aria-labelledby="pick-title">
       <button class="theme-toggle" id="themeToggle" type="button" aria-label="Switch between light and dark mode">
         <svg class="i-moon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
@@ -66,6 +67,7 @@
 
   </main>
 
+  <!-- Load theme behavior before the role-picker controller. -->
   <script src="{{ url_for('static', filename='theme.js') }}"></script>
   <script src="{{ url_for('static', filename='login.js') }}"></script>
 </body>
