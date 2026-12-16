@@ -1,7 +1,7 @@
 """
 DSAI 203 - Electronics Company dashboard dataset generator
-Generates: SQLite DB + Excel workbook (+ CSVs) with consistent, seasonal, synthetic data.
-Run:  python generate_data.py
+Generates a reproducible SQLite DB, Excel workbook, and CSVs in generated_data/.
+Run from the project folder: py "creat database.py"
 Relationship rule:  revenue = qty * unit_price * (1 - discount_pct/100)
                     cost    = qty * unit_cost
                     profit  = revenue - cost
@@ -11,7 +11,9 @@ import numpy as np
 import pandas as pd
 
 SEED = 203
-OUT = os.path.dirname(os.path.abspath(__file__))
+PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(PROJECT_DIR, "generated_data")
+os.makedirs(OUT, exist_ok=True)
 rng = np.random.default_rng(SEED)
 
 # ---------------------------------------------------------------- Branches
@@ -26,11 +28,14 @@ branches = pd.DataFrame([
     (8, "Berlin Mitte",     "Germany",        "Europe"),
 ], columns=["branch_id", "name", "country", "region"])
 branch_weight = np.array([1.5, 1.3, 1.2, 0.7, 0.6, 0.5, 0.9, 0.8])
-branch_target_ratio = np.array([1.04, 0.97, 1.06, 0.94, 1.02, 0.91, 1.08, 0.96])
+# Targets are based on varied achievement goals; inverted ratios create
+# branch-level results from roughly 68% through 122% before monthly variation.
+branch_target_achievement = np.array([.68, .78, .89, .96, 1.04, 1.11, 1.17, 1.22])
+branch_target_ratio = 0.983 / branch_target_achievement
 
 # ---------------------------------------------------------------- Products (prices in EGP)
-cat_cost_ratio = {"Smartphones": .82, "Laptops": .78, "Tablets": .76, "TVs": .76,
-                  "Audio": .58, "Wearables": .58, "Accessories": .40, "Home Appliances": .70}
+cat_cost_ratio = {"Smartphones": .89, "Laptops": .78, "Tablets": .76, "TVs": .89,
+                  "Audio": .60, "Wearables": .66, "Accessories": .60, "Home Appliances": .70}
 prod_raw = [
     ("Voltix Phone Lite", "Smartphones", 12000), ("Voltix Phone S", "Smartphones", 28000),
     ("Voltix Phone Pro", "Smartphones", 45000), ("Voltix Phone Ultra", "Smartphones", 60000),
@@ -51,7 +56,7 @@ prod_raw = [
 products = pd.DataFrame(prod_raw, columns=["name", "category", "unit_price"])
 products.insert(0, "product_id", range(1, len(products) + 1))
 products["unit_cost"] = (products.unit_price * products.category.map(cat_cost_ratio)
-                         * rng.uniform(0.97, 1.03, len(products))).round(2)
+                         * rng.uniform(0.99, 1.01, len(products))).round(2)
 products["_pop"] = 1 / np.sqrt(products.unit_price) * rng.uniform(0.7, 1.3, len(products))
 
 # ---------------------------------------------------------------- Employees
@@ -80,12 +85,18 @@ customers["_w"] = rng.pareto(1.5, N_CUST) + 1
 # ---------------------------------------------------------------- Sales rows (2019 to today)
 today = pd.Timestamp.today().normalize()
 months = pd.period_range("2019-01", today.strftime("%Y-%m"), freq="M")
-month_factor = {1: .85, 2: .85, 3: 1.0, 4: 1.0, 5: .95, 6: 1.0, 7: 1.0, 8: 1.15, 9: 1.15, 10: 1.05, 11: 1.6, 12: 1.45}
+month_factor = {
+    1: .85, 2: .62, 3: .95, 4: .95, 5: .90, 6: .95,
+    7: .95, 8: 1.05, 9: .65, 10: 1.0, 11: 1.6, 12: 1.4
+}
 parts = []
 for i, p in enumerate(months):
     growth = 1 + 0.012 * i
+    covid_shock = .49 if p.year == 2020 and p.month in (4, 5, 6, 7, 8, 9) else 1.0
+    recovery = {2021: 1.08, 2022: 1.12}.get(p.year, 1.0)
     for b in range(8):
-        n = int(520 * branch_weight[b] * month_factor[p.month] * growth * rng.normal(1, 0.04))
+        n = int(520 * branch_weight[b] * month_factor[p.month] * growth
+                * covid_shock * recovery * rng.normal(1, 0.04))
         day = rng.integers(0, p.days_in_month, n)
         parts.append(pd.DataFrame({
             "date": pd.Timestamp(p.year, p.month, 1) + pd.to_timedelta(day, unit="D"),
@@ -156,12 +167,16 @@ disc_opts = {
     "New Product Launch": ([0, 0, 0, 5], None),
     "Back-to-School": ([0, 5, 10, 15], None),
     "Ramadan & Eid": ([5, 10, 15, 20], None),
-    "Holiday / Black Friday": ([10, 15, 20, 25, 30], [.15, .25, .30, .20, .10]),
+    "Holiday / Black Friday": ([15, 20, 25, 30], [.20, .35, .30, .15]),
 }
 df["discount_pct"] = 0
 for s, idx in df.groupby("season").groups.items():
     opts, p = disc_opts[s]
     df.loc[idx, "discount_pct"] = rng.choice(opts, len(idx), p=p)
+    if s == "Holiday / Black Friday":
+        loss_leaders = idx[df.loc[idx, "category"].isin(["Smartphones", "TVs"]).to_numpy()]
+        df.loc[loss_leaders, "discount_pct"] = rng.choice(
+            [16, 18, 20, 22], len(loss_leaders), p=[.20, .30, .30, .20])
 
 geo = {"Accessories": (.45, 6), "Audio": (.65, 3), "Wearables": (.75, 3), "Smartphones": (.85, 3),
        "Laptops": (.88, 2), "Tablets": (.85, 3), "TVs": (.92, 2), "Home Appliances": (.85, 2)}
@@ -174,6 +189,22 @@ biz = (seg == "Business").values
 qty[biz] = qty[biz] * rng.integers(1, 4, biz.sum())
 bump = (df.discount_pct.values >= 15) & (rng.random(len(df)) < 0.35)
 qty = qty + bump
+# Ramadan and Black Friday lift order quantities; occasional campaign orders
+# become strong, intentional outliers rather than uniformly smooth sales.
+season_volume = df.season.map({
+    "Regular": 1.0, "Summer": 1.05, "Back-to-School": 1.1,
+    "New Product Launch": 1.05, "Ramadan & Eid": 1.35,
+    "Holiday / Black Friday": 1.55
+}).to_numpy()
+qty = np.maximum(1, np.rint(qty * season_volume)).astype(int)
+
+# During lockdowns, fewer transactions overall but higher unit demand for
+# laptops, tablets, and home appliances.
+covid_period = df.date.dt.year.eq(2020) & df.date.dt.month.between(4, 9)
+covid_surge = covid_period & df.category.isin(["Laptops", "Tablets", "Home Appliances"])
+qty[covid_surge.to_numpy()] = np.ceil(qty[covid_surge.to_numpy()] * 1.5).astype(int)
+outlier_mask = (df.season.eq("Holiday / Black Friday") & (rng.random(len(df)) < 0.015)).to_numpy()
+qty[outlier_mask] *= rng.integers(3, 7, int(outlier_mask.sum()))
 df["quantity"] = qty
 
 # ---------------------------------------------------------------- Money columns
@@ -192,7 +223,7 @@ sales["date"] = sales.date.dt.strftime("%Y-%m-%d")
 # ---------------------------------------------------------------- Targets (branch x month)
 act = df.assign(period=df.date.dt.strftime("%Y-%m")).groupby(["branch_id", "period"]).revenue.sum().reset_index()
 act["target_revenue"] = (act.revenue * branch_target_ratio[act.branch_id - 1]
-                         * rng.normal(1, 0.04, len(act)) / 1000).round() * 1000
+                         * rng.normal(1, 0.01, len(act)) / 1000).round() * 1000
 targets = act[["branch_id", "period", "target_revenue"]]
 
 # ---------------------------------------------------------------- Roles / Users
@@ -276,3 +307,4 @@ for name, t in tables.items():
     t.to_csv(os.path.join(csv_dir, f"{name}.csv"), index=False)
 
 print({k: len(v) for k, v in tables.items()})
+print(f"Generated files: {OUT}")
