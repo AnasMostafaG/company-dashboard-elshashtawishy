@@ -1,4 +1,6 @@
-/* Executive Overview: 4 amCharts 5 charts + KPIs. Data comes from Flask /api/overview (SQLite). */
+/* Fallback renderer for the original overview and generic reports. It fetches
+   filtered Flask API data, builds KPI/table markup, and draws amCharts charts. */
+/* ---------- shared page context, theme, and filter state ---------- */
 const $ = (s) => document.querySelector(s);
 const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 
@@ -55,6 +57,8 @@ function reportValue(value, format) {
   if (format === "count") return Number(value).toLocaleString();
   return escapeHTML(value);
 }
+
+/* ---------- generic report markup and chart builders ---------- */
 function renderReport(report) {
   const chartCards = {
     2: [["r1", "Revenue by branch"], ["r2", "Profit by branch"]],
@@ -149,10 +153,11 @@ function reportPie(id, rows, labelKey, valueKey) {
   const colors = [t.s[0], t.s[1], t.s[2], t.s[3]];
   series.slices.template.setAll({
     templateField: "sliceSettings", stroke: C(t.card), strokeWidth: 3,
-    tooltipText: `{${labelKey}}: EGP {value.formatNumber('#,###')} ({valuePercent.formatNumber('#.0')}%)`
+    tooltipText: `{${labelKey}}: EGP {value.formatNumber('#,###')} ({valuePercentTotal.formatNumber('#.0')}%)`
   });
   series.labels.template.setAll({
-    text: `{${labelKey}}: {valuePercent.formatNumber('#')}%`,
+    populateText: true,
+    text: `{${labelKey}}: {valuePercentTotal.formatNumber('#.0')}%`,
     fill: C(t.text), fontSize: 12
   });
   series.ticks.template.setAll({ stroke: C(t.text2) });
@@ -189,6 +194,8 @@ function reportMonthly(id, rows) {
   legend.labels.template.setAll({ fill: C(t.text), fontSize: 12 });
   legend.data.setAll(chart.series.values);
 }
+
+/* Select the chart pair that matches the active generic report. */
 function drawReportCharts(report) {
   ["r1", "r2"].forEach(id => {
     if (roots[id]) { roots[id].dispose(); delete roots[id]; }
@@ -219,6 +226,7 @@ function drawReportCharts(report) {
   }
 }
 
+/* ---------- overview chart builders ---------- */
 /* ---------- 1. Trend: revenue & profit by month (line / area / column) ---------- */
 function chart1() {
   const t = theme(), root = mk("c1");
@@ -323,10 +331,10 @@ function chart4() {
     if (rest > 0) items.push({ c: "Other", v: rest, sliceSettings: { fill: C(cols[3]) } });
     const ch = root.container.children.push(am5percent.PieChart.new(root, { innerRadius: am5.percent(55), layout: root.verticalLayout }));
     const s = ch.series.push(am5percent.PieSeries.new(root, { valueField: "v", categoryField: "c" }));
-    s.slices.template.setAll({ templateField: "sliceSettings", stroke: C(t.card), strokeWidth: 3, cursorOverStyle: "pointer", tooltipText: "{category}: EGP {value.formatNumber('#,###')} ({valuePercent.formatNumber('#.0')}%)" });
+    s.slices.template.setAll({ templateField: "sliceSettings", stroke: C(t.card), strokeWidth: 3, cursorOverStyle: "pointer", tooltipText: "{category}: EGP {value.formatNumber('#,###')} ({valuePercentTotal.formatNumber('#.0')}%)" });
     s.slices.template.adapters.add("fillOpacity", (v, tg) => sel && tg.dataItem && tg.dataItem.dataContext.c !== sel ? 0.35 : 1);
     s.slices.template.events.on("click", (ev) => { const c = ev.target.dataItem.dataContext.c; if (c !== "Other") setFilter("category", state.category === c ? "" : c); });
-    s.labels.template.setAll({ text: "{category}: {valuePercent.formatNumber('#')}%", fill: C(t.text), fontSize: 12 });
+    s.labels.template.setAll({ populateText: true, text: "{category}: {valuePercentTotal.formatNumber('#.0')}%", fill: C(t.text), fontSize: 12 });
     s.ticks.template.setAll({ stroke: C(t.text2) });
     s.data.setAll(items);
     return;
@@ -394,7 +402,7 @@ function renderChips() {
   $("#chips").querySelectorAll("[data-clear]").forEach(b => b.onclick = () => setFilter(b.dataset.clear, b.dataset.clear === "season" ? "All" : ""));
 }
 
-/* ---------- state + loading ---------- */
+/* ---------- filter state, data loading, and page initialization ---------- */
 let defaultYear = null;
 function updateResetVisibility() {
   const changed = state.year !== defaultYear || state.season !== "All" ||
